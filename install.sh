@@ -15,9 +15,19 @@ BIN="$HOME/.local/bin"
 case "$(uname -m)" in arm64) ARCH=arm64 ;; x86_64) ARCH=x64 ;; *) echo "Unsupported CPU: $(uname -m)"; exit 1 ;; esac
 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-# Stop a running copy (current layout, and the older ~/.quotapus layout).
-pkill -f "$APP/Contents" 2>/dev/null || true
-pkill -f "$HOME/.quotapus/electron" 2>/dev/null || true
+# Stop a running copy (current layout, and the older ~/.quotapus layout) and wait until it has really exited:
+# a copy that is still shutting down would make the final `quotapus start` say "already running" and do nothing.
+# Called only once everything is downloaded, so a failed update leaves the running app alone.
+stop_app() {
+  pkill -f "$APP/Contents" 2>/dev/null || true
+  pkill -f "$HOME/.quotapus/electron" 2>/dev/null || true
+  for _ in $(seq 50); do
+    pgrep -f "$APP/Contents" >/dev/null || pgrep -f "$HOME/.quotapus/electron" >/dev/null || return 0
+    sleep 0.1
+  done
+  pkill -9 -f "$APP/Contents" 2>/dev/null || true
+  pkill -9 -f "$HOME/.quotapus/electron" 2>/dev/null || true
+}
 
 echo "Downloading quotapus..."
 # Public repo: plain curl. Fallback: the GitHub CLI (`gh`), if logged in.
@@ -43,6 +53,7 @@ if [ "$(cat "$STAMP" 2>/dev/null)" != "$EV-$ARCH" ]; then
   EXPECT="$(curl -fsSL "$BASE/SHASUMS256.txt" | grep " \*$ZIP\$" | cut -d' ' -f1)"
   [ -n "$EXPECT" ] && [ "$(shasum -a 256 "$TMP/$ZIP" | cut -d' ' -f1)" = "$EXPECT" ] || { echo "Checksum mismatch, aborting."; exit 1; }
   mkdir "$TMP/el" && unzip -q "$TMP/$ZIP" -d "$TMP/el"
+  stop_app
   rm -rf "$APP" && mv "$TMP/el/Electron.app" "$APP"
   echo "$EV-$ARCH" > "$STAMP"
   # Make it a proper menu bar app: its own name and id, and no Dock icon.
@@ -53,6 +64,7 @@ if [ "$(cat "$STAMP" 2>/dev/null)" != "$EV-$ARCH" ]; then
   plutil -replace LSUIElement -bool true "$P"
 fi
 
+stop_app
 rm -rf "$APP/Contents/Resources/app" && mv "$TMP/app" "$APP/Contents/Resources/app"
 cp "$APP/Contents/Resources/app/assets/icon.icns" "$APP/Contents/Resources/electron.icns" 2>/dev/null || true
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
