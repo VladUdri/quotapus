@@ -14,11 +14,14 @@ BIN="$HOME/.local/bin"
 [ "$(uname)" = "Darwin" ] || { echo "quotapus is macOS only."; exit 1; }
 case "$(uname -m)" in arm64) ARCH=arm64 ;; x86_64) ARCH=x64 ;; *) echo "Unsupported CPU: $(uname -m)"; exit 1 ;; esac
 
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+# If we fail after the old app was stopped, bring it back rather than leave nothing running.
+TMP="$(mktemp -d)"; STOPPED=""
+trap 'rc=$?; rm -rf "$TMP"; [ "$rc" -eq 0 ] || [ -z "$STOPPED" ] || { nohup "$APP/Contents/MacOS/Electron" >/dev/null 2>&1 & }' EXIT
 # Stop a running copy (current layout, and the older ~/.quotapus layout) and wait until it has really exited:
 # a copy that is still shutting down would make the final `quotapus start` say "already running" and do nothing.
 # Called only once everything is downloaded, so a failed update leaves the running app alone.
 stop_app() {
+  STOPPED=1
   pkill -f "$APP/Contents" 2>/dev/null || true
   pkill -f "$HOME/.quotapus/electron" 2>/dev/null || true
   for _ in $(seq 50); do

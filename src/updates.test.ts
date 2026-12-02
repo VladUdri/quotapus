@@ -38,6 +38,11 @@ test("install.sh stops the old app only after everything is downloaded", () => {
   assert.ok(!installer.slice(0, installer.indexOf("stop_app() {")).includes("pkill"), "no kill before the download");
 });
 
+test("install.sh brings the old app back if it fails after stopping it, and starts the new one last", () => {
+  assert.match(installer, /trap '.*\[ -z "\$STOPPED" \].*Contents\/MacOS\/Electron.*' EXIT/);
+  assert.ok(installer.indexOf("STOPPED=1") > 0 && installer.lastIndexOf('"$BIN/quotapus" start') > installer.lastIndexOf("stop_app"));
+});
+
 test("stop_app returns only once the old app has really exited", () => {
   const fn = /^stop_app\(\) \{\n[\s\S]*?^\}$/m.exec(installer)?.[0];
   assert.ok(fn, "stop_app is defined in install.sh");
