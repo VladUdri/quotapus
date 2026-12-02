@@ -114,14 +114,17 @@ test("install.sh can swap in a new Electron as well", () => {
   assert.equal(r.failed, null);
 });
 
-test("takeFailedUpdate reads the installer's note once", () => {
+test("takeFailedUpdate turns the installer's note into the update card's error, once", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quotapus-failed-"));
   const file = path.join(dir, "update-failed");
   fs.writeFileSync(file, "9.9.9\nThe installer stopped (code 1).\n");
-  assert.deepEqual(takeFailedUpdate(file), { version: "9.9.9", why: "The installer stopped (code 1)." });
-  assert.equal(takeFailedUpdate(file), null); // gone after the first read
+  assert.deepEqual(takeFailedUpdate(file, true), {
+    version: "9.9.9", canInstall: true,
+    error: 'Update didn\'t finish. The installer stopped (code 1). Try "quotapus update" in Terminal.',
+  });
+  assert.equal(takeFailedUpdate(file, true), null); // gone after the first read
   fs.writeFileSync(file, "\nThe installer stopped (code 1).\n");
-  assert.equal(takeFailedUpdate(file), null); // no version, no card
+  assert.equal(takeFailedUpdate(file, true), null); // no version, no card
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

@@ -11,7 +11,7 @@ import { fillGaps, type Point } from "./backfill";
 import { activeDays, learnWeights, weightsFromDays, workdayForecast } from "./workdays";
 import { disable as disableStatusLine, enable as enableStatusLine, isEnabled as statusLineEnabled } from "./statusline";
 import { gaugeIcon } from "./trayIcon";
-import { RELEASES_URL, isNewer, latestVersion, runInstaller, takeFailedUpdate } from "./updates";
+import { RELEASES_URL, isNewer, latestVersion, runInstaller, takeFailedUpdate, updateError } from "./updates";
 import { createClaude } from "./providers/claude";
 import { createCursor } from "./providers/cursor";
 import { mock, mockCursor } from "./providers/mock";
@@ -205,9 +205,8 @@ function notify(results: ProviderResult[]) {
 // In-place update only for the install.sh layout; a copy run from source or from a DMG gets a link instead.
 const canInstall = app.getAppPath().startsWith(path.join(os.homedir(), "Applications/Quotapus.app") + path.sep);
 const pushSnapshot = () => { if (win && !win.isDestroyed()) win.webContents.send("quota:updated", latest); };
-const updateError = (why: string) => `Update didn't finish. ${why} Try "quotapus update" in Terminal.`;
-const failedUpdate = firstInstance ? takeFailedUpdate(path.join(dataDir, "update-failed")) : null; // a copy that is quitting leaves it alone
-if (failedUpdate) latest.update = { version: failedUpdate.version, canInstall, error: updateError(failedUpdate.why) };
+const failedUpdate = firstInstance ? takeFailedUpdate(path.join(dataDir, "update-failed"), canInstall) : null; // a copy that is quitting leaves it alone
+if (failedUpdate) latest.update = failedUpdate;
 async function checkForUpdate() {
   if (!config.checkForUpdates) { if (latest.update) { delete latest.update; pushSnapshot(); } return; }
   if (latest.update?.busy) return;
