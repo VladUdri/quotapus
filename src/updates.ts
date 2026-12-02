@@ -44,3 +44,14 @@ export function runInstaller(logFile: string): Promise<string> {
     child.unref();
   });
 }
+
+export const updateError = (why: string) => `Update didn't finish. ${why} Try "quotapus update" in Terminal.`;
+
+// When an update fails after the installer stopped us, it starts us again and leaves "<version>\n<reason>" in
+// this file. Read it once (and remove it) and turn it into the update card, so the card can say what happened.
+export function takeFailedUpdate(file: string, canInstall: boolean): { version: string; canInstall: boolean; error: string } | null {
+  let text: string;
+  try { text = fs.readFileSync(file, "utf8"); fs.rmSync(file, { force: true }); } catch { return null; }
+  const [version = "", why = ""] = text.split("\n");
+  return parse(version) ? { version, canInstall, error: updateError(why) } : null;
+}
