@@ -15,15 +15,19 @@ DATA="$HOME/Library/Application Support/quotapus" # the app's data folder (Elect
 [ "$(uname)" = "Darwin" ] || { echo "quotapus is macOS only."; exit 1; }
 case "$(uname -m)" in arm64) ARCH=arm64 ;; x86_64) ARCH=x64 ;; *) echo "Unsupported CPU: $(uname -m)"; exit 1 ;; esac
 
-TMP="$(mktemp -d)"; STOPPED=""; VERSION=""
-# If we fail after the old app was stopped, start it again rather than leave nothing running, and leave the
-# reason in its data folder so its update card can show it. Started directly, not with `quotapus start`:
-# stop_app has made sure no copy is left, and the launcher may not be written yet.
+TMP="$(mktemp -d)"; STOPPED=""; OLD=""; INSTALLED=""; VERSION=""
+# If we fail after the old app was stopped, start it again rather than leave nothing running. Until the new copy
+# is complete, that means putting the old copy back and leaving the reason in its data folder, so its update card
+# can show it. Started directly, not with `quotapus start`: stop_app has made sure no copy is left, and the
+# launcher may not be written yet.
 on_exit() {
   local rc=$?
   rm -rf "$TMP"
   [ "$rc" -ne 0 ] && [ -n "$STOPPED" ] || return 0
-  mkdir -p "$DATA" && printf '%s\nThe installer stopped (code %s).\n' "$VERSION" "$rc" > "$DATA/update-failed" || true
+  if [ -z "$INSTALLED" ]; then
+    if [ -n "$OLD" ] && [ -e "$OLD.old" ]; then rm -rf "$OLD" && mv "$OLD.old" "$OLD" || true; fi
+    mkdir -p "$DATA" && printf '%s\nThe installer stopped (code %s).\n' "$VERSION" "$rc" > "$DATA/update-failed" || true
+  fi
   nohup "$APP/Contents/MacOS/Electron" >/dev/null 2>&1 &
 }
 trap on_exit EXIT
@@ -40,6 +44,16 @@ stop_app() {
   done
   pkill -9 -f "$APP/Contents" 2>/dev/null || true
   pkill -9 -f "$HOME/.quotapus/electron" 2>/dev/null || true
+}
+# Put $2 in place of the installed $1. The first thing replaced is kept as $1.old until the new copy is complete,
+# so on_exit can put it back (once the whole bundle is kept, the parts replaced after it are covered too).
+swap_in() {
+  if [ -z "$OLD" ] && [ -e "$1" ]; then
+    OLD="$1"; rm -rf "$1.old"; mv "$1" "$1.old"
+  else
+    rm -rf "$1"
+  fi
+  mv "$2" "$1"
 }
 
 echo "Downloading quotapus..."
@@ -67,7 +81,7 @@ if [ "$(cat "$STAMP" 2>/dev/null)" != "$EV-$ARCH" ]; then
   [ -n "$EXPECT" ] && [ "$(shasum -a 256 "$TMP/$ZIP" | cut -d' ' -f1)" = "$EXPECT" ] || { echo "Checksum mismatch, aborting."; exit 1; }
   mkdir "$TMP/el" && unzip -q "$TMP/$ZIP" -d "$TMP/el"
   stop_app
-  rm -rf "$APP" && mv "$TMP/el/Electron.app" "$APP"
+  swap_in "$APP" "$TMP/el/Electron.app"
   echo "$EV-$ARCH" > "$STAMP"
   # Make it a proper menu bar app: its own name and id, and no Dock icon.
   P="$APP/Contents/Info.plist"
@@ -77,11 +91,13 @@ if [ "$(cat "$STAMP" 2>/dev/null)" != "$EV-$ARCH" ]; then
   plutil -replace LSUIElement -bool true "$P"
 fi
 
-stop_app
-rm -rf "$APP/Contents/Resources/app" && mv "$TMP/app" "$APP/Contents/Resources/app"
+stop_app # already done if Electron was replaced above
+swap_in "$APP/Contents/Resources/app" "$TMP/app"
 cp "$APP/Contents/Resources/app/assets/icon.icns" "$APP/Contents/Resources/electron.icns" 2>/dev/null || true
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$VERSION" "$APP/Contents/Info.plist"
+[ -z "$OLD" ] || rm -rf "$OLD.old" # the new copy is complete
+INSTALLED=1
 # Changing the bundle invalidates Electron's signature; re-sign ad hoc ("-") so Apple Silicon will run it.
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
 mdimport "$APP" >/dev/null 2>&1 || true      # have Spotlight index it right away
