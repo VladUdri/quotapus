@@ -10,13 +10,23 @@ REPO="VladUdri/quotapus"
 APPDIR="$HOME/Applications"
 APP="$APPDIR/Quotapus.app"
 BIN="$HOME/.local/bin"
+DATA="$HOME/Library/Application Support/quotapus" # the app's data folder (Electron's userData)
 
 [ "$(uname)" = "Darwin" ] || { echo "quotapus is macOS only."; exit 1; }
 case "$(uname -m)" in arm64) ARCH=arm64 ;; x86_64) ARCH=x64 ;; *) echo "Unsupported CPU: $(uname -m)"; exit 1 ;; esac
 
-# If we fail after the old app was stopped, bring it back rather than leave nothing running.
-TMP="$(mktemp -d)"; STOPPED=""
-trap 'rc=$?; rm -rf "$TMP"; [ "$rc" -eq 0 ] || [ -z "$STOPPED" ] || { nohup "$APP/Contents/MacOS/Electron" >/dev/null 2>&1 & }' EXIT
+TMP="$(mktemp -d)"; STOPPED=""; VERSION=""
+# If we fail after the old app was stopped, start it again rather than leave nothing running, and leave the
+# reason in its data folder so its update card can show it. Started directly, not with `quotapus start`:
+# stop_app has made sure no copy is left, and the launcher may not be written yet.
+on_exit() {
+  local rc=$?
+  rm -rf "$TMP"
+  [ "$rc" -ne 0 ] && [ -n "$STOPPED" ] || return 0
+  mkdir -p "$DATA" && printf '%s\nThe installer stopped (code %s).\n' "$VERSION" "$rc" > "$DATA/update-failed" || true
+  nohup "$APP/Contents/MacOS/Electron" >/dev/null 2>&1 &
+}
+trap on_exit EXIT
 # Stop a running copy (current layout, and the older ~/.quotapus layout) and wait until it has really exited:
 # a copy that is still shutting down would make the final `quotapus start` say "already running" and do nothing.
 # Called only once everything is downloaded, so a failed update leaves the running app alone.

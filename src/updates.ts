@@ -44,3 +44,12 @@ export function runInstaller(logFile: string): Promise<string> {
     child.unref();
   });
 }
+
+// When an update fails after the installer stopped us, it starts us again and leaves "<version>\n<reason>" in
+// this file. Read it once (and remove it) so the update card can say what happened.
+export function takeFailedUpdate(file: string): { version: string; why: string } | null {
+  let text: string;
+  try { text = fs.readFileSync(file, "utf8"); fs.rmSync(file, { force: true }); } catch { return null; }
+  const [version = "", why = ""] = text.split("\n");
+  return parse(version) ? { version, why } : null;
+}

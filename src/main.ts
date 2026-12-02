@@ -11,7 +11,7 @@ import { fillGaps, type Point } from "./backfill";
 import { activeDays, learnWeights, weightsFromDays, workdayForecast } from "./workdays";
 import { disable as disableStatusLine, enable as enableStatusLine, isEnabled as statusLineEnabled } from "./statusline";
 import { gaugeIcon } from "./trayIcon";
-import { RELEASES_URL, isNewer, latestVersion, runInstaller } from "./updates";
+import { RELEASES_URL, isNewer, latestVersion, runInstaller, takeFailedUpdate } from "./updates";
 import { createClaude } from "./providers/claude";
 import { createCursor } from "./providers/cursor";
 import { mock, mockCursor } from "./providers/mock";
@@ -25,7 +25,8 @@ const claudeSettings = path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(os.h
 const history = new History(dataDir);
 const providers = process.env.QUOTAPUS_MOCK ? [mock, mockCursor] : [createClaude(dataDir), createCursor(dataDir)]; // add new providers here
 
-if (!app.requestSingleInstanceLock()) app.quit(); // never two trays
+const firstInstance = app.requestSingleInstanceLock();
+if (!firstInstance) app.quit(); // never two trays
 
 const config = loadConfig();
 const firstRun = !config.onboarded;
@@ -204,6 +205,9 @@ function notify(results: ProviderResult[]) {
 // In-place update only for the install.sh layout; a copy run from source or from a DMG gets a link instead.
 const canInstall = app.getAppPath().startsWith(path.join(os.homedir(), "Applications/Quotapus.app") + path.sep);
 const pushSnapshot = () => { if (win && !win.isDestroyed()) win.webContents.send("quota:updated", latest); };
+const updateError = (why: string) => `Update didn't finish. ${why} Try "quotapus update" in Terminal.`;
+const failedUpdate = firstInstance ? takeFailedUpdate(path.join(dataDir, "update-failed")) : null; // a copy that is quitting leaves it alone
+if (failedUpdate) latest.update = { version: failedUpdate.version, canInstall, error: updateError(failedUpdate.why) };
 async function checkForUpdate() {
   if (!config.checkForUpdates) { if (latest.update) { delete latest.update; pushSnapshot(); } return; }
   if (latest.update?.busy) return;
@@ -221,7 +225,7 @@ async function runUpdate() {
   pushSnapshot();
   // On success the installer stops this app and starts the new one, so we only get here when it failed.
   const why = await runInstaller(path.join(dataDir, "update.log"));
-  latest.update = { ...u, error: `Update didn't finish. ${why} Try "quotapus update" in Terminal.` };
+  latest.update = { ...u, error: updateError(why) };
   pushSnapshot();
 }
 

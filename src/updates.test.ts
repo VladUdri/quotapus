@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { isNewer, versionFromLocation } from "./updates";
+import { isNewer, takeFailedUpdate, versionFromLocation } from "./updates";
 
 test("isNewer compares versions as numbers, not text", () => {
   assert.equal(isNewer("0.7.0", "0.6.2"), true);
@@ -27,24 +27,73 @@ test("versionFromLocation reads the tag from GitHub's redirect", () => {
   assert.equal(versionFromLocation(null), null);
 });
 
-// install.sh is plain text; pull one shell function out of it so the test can run the real code.
-const installer = fs.readFileSync(path.join(__dirname, "../install.sh"), "utf8");
+// Runs the real install.sh in a throwaway home, with stand-ins for the network and macOS tools. The old app is
+// "running" until pkill, then keeps showing up in pgrep a few more times while it shuts down.
+function runInstall(fail?: "download" | "swap") {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "quotapus-install-"));
+  const stubs = path.join(home, "stubs");
+  const write = (file: string, text: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text, { mode: 0o755 }); };
+  const app = path.join(home, "Applications/Quotapus.app/Contents");
+  write(path.join(app, "MacOS/Electron"), '#!/bin/bash\necho started >> "$HOME/started"\n');
+  write(path.join(app, "Resources/.electron-version"), "30.0.0-arm64\n");
+  write(path.join(home, "release/package.json"), '{ "version": "9.9.9", "devDependencies": { "electron": "30.0.0" } }\n');
+  execFileSync("tar", ["czf", path.join(home, "release.tgz"), "-C", path.join(home, "release"), "."]);
+  write(path.join(stubs, "uname"), '#!/bin/bash\n[ "${1:-}" = -m ] && echo arm64 || echo Darwin\n');
+  write(path.join(stubs, "curl"), `#!/bin/bash\n[ "$FAIL" = download ] && exit 22\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && cp "${home}/release.tgz" "$2"; shift; done\n`);
+  write(path.join(stubs, "gh"), "#!/bin/bash\nexit 1\n");
+  write(path.join(stubs, "pkill"), '#!/bin/bash\necho "$*" >> "$HOME/pkill.log"; echo 3 > "$HOME/exiting"\n');
+  write(path.join(stubs, "pgrep"), '#!/bin/bash\nn=$(cat "$HOME/exiting" 2>/dev/null || echo 0)\n[ "$n" -gt 0 ] || exit 1\necho $((n - 1)) > "$HOME/exiting"\n');
+  write(path.join(stubs, "plutil"), '#!/bin/bash\n[ "$FAIL" != swap ]\n');
+  for (const t of ["codesign", "mdimport"]) write(path.join(stubs, t), "#!/bin/bash\n");
+  const run = spawnSync("/bin/bash", [path.join(__dirname, "../install.sh")], {
+    env: { PATH: `${stubs}:/usr/bin:/bin`, HOME: home, FAIL: fail ?? "" }, encoding: "utf8", timeout: 30_000,
+  });
+  // The app is started in the background; give it a moment to show up.
+  execFileSync("/bin/bash", ["-c", `for _ in $(seq 30); do [ -f "${home}/started" ] && break; sleep 0.1; done`]);
+  const read = (f: string) => { try { return fs.readFileSync(path.join(home, f), "utf8"); } catch { return null; } };
+  const result = { status: run.status, started: read("started"), stopped: read("pkill.log") !== null, failed: read("Library/Application Support/quotapus/update-failed") };
+  fs.rmSync(home, { recursive: true, force: true });
+  return result;
+}
 
-test("install.sh stops the old app only after everything is downloaded", () => {
-  const steps = installer.slice(0, installer.indexOf("quotapus.new")).split("\n");
-  const lastDownload = steps.reduce((n, l, i) => (l.includes("curl -f") ? i : n), -1);
-  const firstStop = steps.findIndex((l, i) => i > steps.findIndex((x) => x.startsWith("stop_app()")) + 10 && l.trim() === "stop_app");
-  assert.ok(firstStop > lastDownload, "stop_app must come after the last download");
-  assert.ok(!installer.slice(0, installer.indexOf("stop_app() {")).includes("pkill"), "no kill before the download");
+test("install.sh starts the new version once the old one has really exited", () => {
+  const r = runInstall();
+  assert.equal(r.status, 0);
+  assert.equal(r.stopped, true);
+  assert.equal(r.started, "started\n"); // not "quotapus is already running"
+  assert.equal(r.failed, null);
 });
 
-test("install.sh brings the old app back if it fails after stopping it, and starts the new one last", () => {
-  assert.match(installer, /trap '.*\[ -z "\$STOPPED" \].*Contents\/MacOS\/Electron.*' EXIT/);
-  assert.ok(installer.indexOf("STOPPED=1") > 0 && installer.lastIndexOf('"$BIN/quotapus" start') > installer.lastIndexOf("stop_app"));
+test("install.sh leaves the running app alone when the download fails", () => {
+  const r = runInstall("download");
+  assert.notEqual(r.status, 0); // the app sees the exit code and shows the error itself
+  assert.equal(r.stopped, false);
+  assert.equal(r.started, null);
+  assert.equal(r.failed, null);
+});
+
+test("install.sh starts the old app again, with the reason, when it fails after stopping it", () => {
+  const r = runInstall("swap");
+  assert.equal(r.status, 1);
+  assert.equal(r.stopped, true);
+  assert.equal(r.started, "started\n");
+  assert.equal(r.failed, "9.9.9\nThe installer stopped (code 1).\n");
+});
+
+test("takeFailedUpdate reads the installer's note once", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quotapus-failed-"));
+  const file = path.join(dir, "update-failed");
+  fs.writeFileSync(file, "9.9.9\nThe installer stopped (code 1).\n");
+  assert.deepEqual(takeFailedUpdate(file), { version: "9.9.9", why: "The installer stopped (code 1)." });
+  assert.equal(takeFailedUpdate(file), null); // gone after the first read
+  fs.writeFileSync(file, "\nThe installer stopped (code 1).\n");
+  assert.equal(takeFailedUpdate(file), null); // no version, no card
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test("stop_app returns only once the old app has really exited", () => {
-  const fn = /^stop_app\(\) \{\n[\s\S]*?^\}$/m.exec(installer)?.[0];
+  const installer = fs.readFileSync(path.join(__dirname, "../install.sh"), "utf8");
+  const fn = /^stop_app\(\) \{\n[\s\S]*?^\}$/m.exec(installer)?.[0]; // run just this function from the real script
   assert.ok(fn, "stop_app is defined in install.sh");
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "quotapus-stop-"));
   const bin = path.join(home, "Applications/Quotapus.app/Contents/MacOS/slow");
